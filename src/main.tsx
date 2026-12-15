@@ -38,7 +38,12 @@ import "@fontsource-variable/space-grotesk/index.css";
 import "lenis/dist/lenis.css";
 import "./style.css";
 gsap.registerPlugin(ScrollTrigger);
-const Scene = lazy(() => import("./Scene"));
+import { prepareLens } from "./lens";
+import { opening, cameraImages } from "./media";
+const Scene = lazy(async () => {
+  const [scene] = await Promise.all([import("./Scene"), prepareLens()]);
+  return scene;
+});
 class Boundary extends Component<
   { children: ReactNode; fail: () => void },
   { failed: boolean }
@@ -156,6 +161,10 @@ function Dialog({
   );
 }
 function CameraGallery({ index, sound }: { index: number; sound: boolean }) {
+  const [images, setImages] = useState<HTMLImageElement[]>([]);
+  useEffect(() => {
+    void cameraImages.then(setImages);
+  }, []);
   const screen = useRef<HTMLDivElement>(null);
   const current = cameraClips[index];
   useEffect(() => {
@@ -186,7 +195,14 @@ function CameraGallery({ index, sound }: { index: number; sound: boolean }) {
           caption
         )}
       </small>
-      <div className="cameraBody">
+      <div
+        className="cameraBody"
+        style={
+          images[0]
+            ? { backgroundImage: "url(" + images[0].src + ")" }
+            : undefined
+        }
+      >
         <div className="cameraScreen" ref={screen}>
           <div className="cameraStrip">
             {cameraClips.map((clip, i) => (
@@ -195,8 +211,8 @@ function CameraGallery({ index, sound }: { index: number; sound: boolean }) {
                 aria-label={clip.title}
                 inert={index !== i}
                 src={clip.videoUrl}
-                poster={clip.posterUrl}
-                preload="metadata"
+                poster={images[i + 1]?.src ?? clip.posterUrl}
+                preload={i === index ? "auto" : "none"}
                 muted={!sound || i !== index}
                 loop
                 playsInline
@@ -217,55 +233,65 @@ function App() {
   const [flat, setFlat] = useState(
     () => reduced || !document.createElement("canvas").getContext("webgl2"),
   );
+
+  const [sceneReady, setSceneReady] = useState(false);
+  const [phase, setPhase] = useState<
+    "loading" | "mark" | "text" | "branded" | "capture" | "done"
+  >("loading");
+  const [missing, setMissing] = useState<string[]>([]);
   const [loaded, setLoaded] = useState(0);
   useEffect(() => {
-    if (flat) return;
-    const poster = new Image();
-    poster.src = services[0].posterUrl;
-    for (const asset of [
-      document.fonts.load('500 36px "Space Grotesk Variable"'),
-      document.fonts.load('400 14px "Inter Variable"'),
-      poster.decode(),
-    ]) {
-      asset.catch(() => {}).then(() => setLoaded((n) => n + 1));
-    }
-  }, [flat]);
-  const [sceneReady, setSceneReady] = useState(false);
-  const [capture, setShown] = useState(false);
-  const [showText, setShowText] = useState(false);
-  const [skip, setReady] = useState(false);
-  const [finished, setFinished] = useState(false);
-  useEffect(() => {
-    let disposed = false;
-    let timer = 0,
-      textTimer = 0;
-    Promise.all(
-      ["/mark.png", "/wordmark.png", "/aperture.jpg"].map((src) => {
-        const image = new Image();
-        image.src = src;
-        return image.decode();
+    const assets = ["/mark.png", "/wordmark.png", "/aperture.jpg"];
+    void Promise.all(
+      assets.map(async (src) => {
+        const img = new Image();
+        img.src = src;
+        try {
+          await img.decode();
+        } catch {
+          return src;
+        }
       }),
-    ).then(
-      () => {
-        if (disposed) return;
-        textTimer = window.setTimeout(() => setShowText(true), 500);
-        timer = window.setTimeout(() => setShown(true), 1000);
-      },
-      () => {
-        if (!disposed) setReady(true);
-      },
-    );
-    const limit = window.setTimeout(() => setReady(true), 5500);
-    return () => {
-      disposed = true;
-      clearTimeout(timer);
-      clearTimeout(textTimer);
-      clearTimeout(limit);
-    };
+    ).then((results) => {
+      setMissing(results.filter((src): src is string => !!src));
+      setPhase("mark");
+    });
+    for (const task of [opening, document.fonts.ready]) {
+      task.then(() => setLoaded((n) => n + 1));
+    }
   }, []);
-
-  const ready =
-    skip || (finished && (flat || sceneReady)) || (capture && reduced);
+  useEffect(() => {
+    if (flat || sceneReady) return;
+    const timer = setTimeout(() => setFlat(true), 10000);
+    return () => clearTimeout(timer);
+  }, [flat, sceneReady]);
+  const prepared = (flat || sceneReady) && loaded === 2;
+  useEffect(() => {
+    if (phase === "branded" && prepared) {
+      setPhase(
+        reduced || missing.includes("/aperture.jpg") ? "done" : "capture",
+      );
+      return;
+    }
+    if (phase !== "mark" && phase !== "text") return;
+    // Start each dwell interval only after a paint opportunity.
+    let timer = 0;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        timer = window.setTimeout(
+          () => setPhase(phase === "mark" ? "text" : "branded"),
+          phase === "mark" ? 500 : 650,
+        );
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [phase, phase === "branded" && prepared, missing]);
+  const capture = phase === "capture";
+  const ready = phase === "done";
+  const showText = phase === "text" || phase === "branded";
   const [full, setFull] = useState(false);
   const lenis = useRef<Lenis | null>(null);
   const service = services[active - 1];
@@ -274,7 +300,7 @@ function App() {
   const dots = project ? projects : services;
   const offset = project ? services.length : 0;
   const go = (n: number) => {
-    setReady(true);
+    if (!ready) return;
     const y = n * document.documentElement.clientHeight;
     if (lenis.current)
       lenis.current.scrollTo(y, {
@@ -344,7 +370,6 @@ function App() {
             : Math.max(0, Math.min(1, 2.2 - Math.abs(next - s) * 4.4)),
         ),
       );
-      if (s > 0.01) setReady(true);
     };
     const trigger = ScrollTrigger.create({
       start: 0,
@@ -366,14 +391,14 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    if (modal) {
+    if (modal || !ready) {
       lenis.current?.stop();
       document.body.style.overflow = "hidden";
     } else {
       document.body.style.overflow = "";
       lenis.current?.start();
     }
-  }, [modal]);
+  }, [modal, ready]);
   const fail = () => {
     setFlat(true);
   };
@@ -381,6 +406,7 @@ function App() {
   return (
     <div style={{ height: (end + 1) * 100 + "dvh" }}>
       <main
+        inert={!ready}
         className={
           (ready ? "ready " : "") +
           (project ? "work mirrored " : service ? "work service " : "") +
@@ -631,24 +657,49 @@ function App() {
           <div
             className={capture ? "iris capture" : "iris"}
             onAnimationEnd={(e) => {
-              if (e.animationName === "openLens") setFinished(true);
+              if (e.animationName === "openLens") setPhase("done");
             }}
           >
-            {!capture && (
+            {!capture && phase !== "loading" && (
               <div
                 className="introBrand"
                 role="img"
                 aria-label="Multimedia — A World of Creativity"
               >
-                <div className="introMark" />
-                {showText && <div className="introText" />}
+                {missing.includes("/mark.png") ? (
+                  <Aperture
+                    style={{ position: "absolute", top: "40%", left: "48%" }}
+                  />
+                ) : (
+                  <div className="introMark" />
+                )}
+                {showText &&
+                  (missing.includes("/wordmark.png") ? (
+                    <strong
+                      style={{
+                        position: "absolute",
+                        top: "58%",
+                        width: "100%",
+                        textAlign: "center",
+                      }}
+                    >
+                      MULTIMEDIA — A World of Creativity
+                    </strong>
+                  ) : (
+                    <div className="introText" />
+                  ))}
               </div>
             )}
             <div className="lensPhoto" role="img" aria-label="Camera aperture">
               <div className="blades" />
             </div>
-            <small>{flat || sceneReady ? 100 : loaded * 25}%</small>
-            <button onClick={() => setReady(true)}>Skip intro</button>
+            <small>
+              {(loaded +
+                Number(flat || sceneReady) +
+                Number(phase === "branded" || capture)) *
+                25}
+              %
+            </small>
           </div>
         )}
         {modal && (

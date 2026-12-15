@@ -2,6 +2,7 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Sparkles, AdaptiveDpr } from "@react-three/drei";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as T from "three";
+import { loadImage } from "./media";
 import { Bloom } from "./Bloom";
 import { Optics } from "./Optics";
 import { count, end, motion, gallery, services, type Slide } from "./data";
@@ -43,20 +44,23 @@ function Screen({
   const [poster, setPoster] = useState<T.Texture>();
   const nearby = Math.abs(active - index) <= 1;
   useEffect(() => {
-    const texture = new T.TextureLoader().load(
-      project.posterUrl,
-      (t) => {
-        t.colorSpace = T.SRGBColorSpace;
-        const ratio = t.image.width / t.image.height / frameRatio;
-        t.repeat.set(Math.min(1, 1 / ratio), Math.min(1, ratio));
-        const focusX = "focusX" in project ? project.focusX : 0.5;
-        t.offset.set((1 - t.repeat.x) * focusX, (1 - t.repeat.y) / 2);
-        setPoster(t);
-      },
-      undefined,
-      () => {},
-    );
-    return () => texture.dispose();
+    let disposed = false;
+    const t = new T.Texture();
+    loadImage(project.posterUrl).then((image) => {
+      if (disposed || !image.naturalWidth) return;
+      t.image = image;
+      t.needsUpdate = true;
+      t.colorSpace = T.SRGBColorSpace;
+      const ratio = t.image.width / t.image.height / frameRatio;
+      t.repeat.set(Math.min(1, 1 / ratio), Math.min(1, ratio));
+      const focusX = "focusX" in project ? project.focusX : 0.5;
+      t.offset.set((1 - t.repeat.x) * focusX, (1 - t.repeat.y) / 2);
+      setPoster(t);
+    });
+    return () => {
+      disposed = true;
+      t.dispose();
+    };
   }, [project, frameRatio]);
   useEffect(() => {
     if (!nearby || !project.videoUrl) return;
@@ -167,7 +171,9 @@ function Stage(props: Props) {
   useEffect(() => {
     const canvas = gl.domElement;
     canvas.addEventListener("webglcontextlost", props.fail);
-    const id = requestAnimationFrame(props.ready);
+    let id = requestAnimationFrame(() => {
+      id = requestAnimationFrame(props.ready);
+    });
     return () => {
       cancelAnimationFrame(id);
       canvas.removeEventListener("webglcontextlost", props.fail);
