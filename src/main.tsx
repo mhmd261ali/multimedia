@@ -1,3 +1,4 @@
+import { useReel } from "./reels";
 import {
   Component,
   lazy,
@@ -20,7 +21,6 @@ import {
 } from "lucide-react";
 import Lenis from "lenis";
 import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import {
   business,
   cameraClips,
@@ -37,7 +37,6 @@ import "@fontsource-variable/inter/index.css";
 import "@fontsource-variable/space-grotesk/index.css";
 import "lenis/dist/lenis.css";
 import "./style.css";
-gsap.registerPlugin(ScrollTrigger);
 import { prepareLens } from "./lens";
 import { opening, cameraImages } from "./media";
 const Scene = lazy(async () => {
@@ -160,15 +159,21 @@ function Dialog({
     </dialog>
   );
 }
-function CameraGallery({ index, sound }: { index: number; sound: boolean }) {
-  const [images, setImages] = useState<HTMLImageElement[]>([]);
+function CameraReel({
+  clip,
+  active,
+  sound,
+  poster,
+}: {
+  clip: (typeof cameraClips)[number];
+  active: boolean;
+  sound: boolean;
+  poster: string;
+}) {
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null);
+  useReel(video, clip.videoUrl, active || reduced);
   useEffect(() => {
-    void cameraImages.then(setImages);
-  }, []);
-  const screen = useRef<HTMLDivElement>(null);
-  const current = cameraClips[index];
-  useEffect(() => {
-    const video = screen.current!.querySelectorAll("video")[index];
+    if (!video || !active) return;
     if (!reduced) {
       video.play().catch(() => {
         if (!video.muted && video.isConnected && !video.inert) {
@@ -178,7 +183,27 @@ function CameraGallery({ index, sound }: { index: number; sound: boolean }) {
       });
     }
     return () => video.pause();
-  }, [index]);
+  }, [video, active]);
+
+  return (
+    <video
+      ref={setVideo}
+      aria-label={clip.title}
+      inert={!active}
+      poster={poster}
+      muted={!sound || !active}
+      loop
+      playsInline
+      controls={active}
+    />
+  );
+}
+function CameraGallery({ index, sound }: { index: number; sound: boolean }) {
+  const [images, setImages] = useState<HTMLImageElement[]>([]);
+  useEffect(() => {
+    void cameraImages.then(setImages);
+  }, []);
+  const current = cameraClips[index];
   const caption = (
     <>
       {num(index + 1)} / {num(cameraClips.length)} {current.title}
@@ -203,20 +228,15 @@ function CameraGallery({ index, sound }: { index: number; sound: boolean }) {
             : undefined
         }
       >
-        <div className="cameraScreen" ref={screen}>
+        <div className="cameraScreen">
           <div className="cameraStrip">
             {cameraClips.map((clip, i) => (
-              <video
+              <CameraReel
                 key={clip.videoUrl}
-                aria-label={clip.title}
-                inert={index !== i}
-                src={clip.videoUrl}
+                clip={clip}
+                active={index === i}
+                sound={sound}
                 poster={images[i + 1]?.src ?? clip.posterUrl}
-                preload={i === index ? "auto" : "none"}
-                muted={!sound || i !== index}
-                loop
-                playsInline
-                controls={index === i}
               />
             ))}
           </div>
@@ -311,19 +331,67 @@ function App() {
   useEffect(() => {
     const l = reduced ? null : new Lenis({ lerp: 0.092 });
     lenis.current = l;
+    // A wheel notch is much shorter than a fullscreen chapter. Group trackpad
+    // momentum into the same gesture so it can't skip the next clip.
+    let wheelDistance = 0;
+    let lastWheel = -Infinity;
+    let lastStep = -Infinity;
+    let stepped = false;
+    function cameraWheel(event: WheelEvent) {
+      if (
+        event.ctrlKey ||
+        event.defaultPrevented ||
+        !event.cancelable ||
+        !event.deltaY ||
+        Math.abs(event.deltaX) > Math.abs(event.deltaY) ||
+        document.body.style.overflow === "hidden" ||
+        document.fullscreenElement instanceof HTMLVideoElement
+      )
+        return;
+      const now = performance.now();
+      const height = document.documentElement.clientHeight;
+      const current = Math.round(scrollY / height);
+      if (now - lastWheel > 200 || (now - lastStep > 600 && stepped)) {
+        wheelDistance = 0;
+        stepped = false;
+      }
+      if (!stepped && (current < cameraChapter || current >= end)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      lastWheel = now;
+      if (stepped) return;
+      const unit =
+        event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1;
+      wheelDistance += event.deltaY * unit;
+      if (Math.abs(wheelDistance) < 32) return;
+      stepped = true;
+      lastStep = now;
+      const wheelTarget = current + Math.sign(wheelDistance);
+      clearTimeout(settle);
+      if (l) l.scrollTo(wheelTarget * height, { duration: 0.55 });
+      else window.scrollTo(0, wheelTarget * height);
+    }
+    window.addEventListener("wheel", cameraWheel, {
+      capture: true,
+      passive: false,
+    });
     const tick = (t: number) => l?.raf(t * 1000);
     gsap.ticker.add(tick);
-    l?.on("scroll", ScrollTrigger.update);
     let previous = -1;
     let height = document.documentElement.clientHeight;
     function resize() {
       const next = document.documentElement.clientHeight;
       if (next === height) return;
-      const position = scrollY / height;
+      // On fullscreen exit the browser can clamp scrollY before resize fires.
+      const position = motion.position;
+      clearTimeout(settle);
+      stepped = false;
+      wheelDistance = 0;
       height = next;
       l?.resize();
       if (l) l.scrollTo(position * next, { immediate: true });
       else window.scrollTo(0, position * next);
+      update();
     }
     window.addEventListener("resize", resize);
     let settle = 0;
@@ -338,7 +406,8 @@ function App() {
     }
     window.addEventListener("scroll", snap);
     const update = () => {
-      const s = Math.min(end, scrollY / document.documentElement.clientHeight);
+      if (height !== document.documentElement.clientHeight) return;
+      const s = Math.max(0, Math.min(end, scrollY / height));
       motion.position = s;
       const next = Math.round(s);
       const inside = s >= cameraChapter && s <= end - 1;
@@ -371,20 +440,20 @@ function App() {
         ),
       );
     };
-    const trigger = ScrollTrigger.create({
-      start: 0,
-      end: "max",
-      onUpdate: update,
-      onRefresh: update,
-    });
+    window.addEventListener("scroll", update);
+    l?.on("scroll", update);
     update();
-    const fs = () => setFull(!!document.fullscreenElement);
+    const fs = () => {
+      setFull(!!document.fullscreenElement);
+      resize();
+    };
     document.addEventListener("fullscreenchange", fs);
     return () => {
+      window.removeEventListener("wheel", cameraWheel, true);
       window.removeEventListener("resize", resize);
       window.removeEventListener("scroll", snap);
       clearTimeout(settle);
-      trigger.kill();
+      window.removeEventListener("scroll", update);
       gsap.ticker.remove(tick);
       l?.destroy();
       document.removeEventListener("fullscreenchange", fs);

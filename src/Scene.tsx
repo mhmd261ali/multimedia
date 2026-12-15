@@ -1,3 +1,4 @@
+import { useReel } from "./reels";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Sparkles, AdaptiveDpr } from "@react-three/drei";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -62,15 +63,14 @@ function Screen({
       t.dispose();
     };
   }, [project, frameRatio]);
+  useReel(video, nearby ? project.videoUrl : "", active === index);
   useEffect(() => {
     if (!nearby || !project.videoUrl) return;
     video.playsInline = true;
     video.loop = true;
     video.muted = true;
-    video.preload = "metadata";
-    video.src = project.videoUrl;
     let tex: T.VideoTexture | undefined;
-    video.onplaying = () => {
+    video.onloadeddata = () => {
       if (!tex) {
         tex = new T.VideoTexture(video);
         tex.colorSpace = T.SRGBColorSpace;
@@ -78,10 +78,7 @@ function Screen({
       }
     };
     return () => {
-      video.onplaying = null;
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
+      video.onloadeddata = null;
       tex?.dispose();
       setMovie(undefined);
     };
@@ -127,7 +124,7 @@ function Screen({
       (movie || poster ? 1 : 0.055) * Math.max(0.14, 1 - d * 0.87),
     );
   });
-  const map = (playing && movie) || poster;
+  const map = movie || poster;
   return (
     <group
       ref={group}
@@ -142,7 +139,7 @@ function Screen({
         <planeGeometry />
         <meshBasicMaterial
           ref={mat}
-          key={map?.uuid || "blank"}
+          key={map ? "mapped" : "blank"}
           map={map}
           toneMapped={false}
         />
