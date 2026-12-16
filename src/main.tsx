@@ -117,6 +117,7 @@ function Dialog({
             controls
             playsInline
             poster={project.posterUrl}
+            style={{ backgroundImage: `url("${project.posterUrl}")` }}
             src={project.videoUrl}
             onError={() => setError(true)}
           />
@@ -191,6 +192,7 @@ function CameraReel({
       aria-label={clip.title}
       inert={!active}
       poster={poster}
+      style={{ backgroundImage: `url("${poster}")` }}
       muted={!sound || !active}
       loop
       playsInline
@@ -319,8 +321,10 @@ function App() {
   const inCamera = active >= cameraChapter && active < end;
   const dots = project ? projects : services;
   const offset = project ? services.length : 0;
+  const swipeLimit = useRef<number | null>(null);
   const go = (n: number) => {
     if (!ready) return;
+    swipeLimit.current = null;
     const y = n * document.documentElement.clientHeight;
     if (lenis.current)
       lenis.current.scrollTo(y, {
@@ -337,7 +341,26 @@ function App() {
     let lastWheel = -Infinity;
     let lastStep = -Infinity;
     let stepped = false;
-    function cameraWheel(event: WheelEvent) {
+    let entering = false;
+    const videoStarts = [services.length + 1, cameraChapter];
+    function startSwipe() {
+      swipeLimit.current =
+        videoStarts.find((n) => scrollY / height < n - 0.5) ?? null;
+    }
+    function limitSwipe() {
+      const limit = swipeLimit.current;
+      if (limit !== null && scrollY > limit * height) {
+        window.scrollTo(0, limit * height);
+      }
+    }
+    function clearSwipe() {
+      swipeLimit.current = null;
+    }
+    window.addEventListener("keydown", clearSwipe);
+    window.addEventListener("scrollend", clearSwipe);
+    window.addEventListener("touchstart", startSwipe, { passive: true });
+    window.addEventListener("scroll", limitSwipe);
+    function pageWheel(event: WheelEvent) {
       if (
         event.ctrlKey ||
         event.defaultPrevented ||
@@ -351,27 +374,53 @@ function App() {
       const now = performance.now();
       const height = document.documentElement.clientHeight;
       const current = Math.round(scrollY / height);
-      if (now - lastWheel > 200 || (now - lastStep > 600 && stepped)) {
+      swipeLimit.current = null;
+      if (
+        (now - lastWheel > (entering ? 300 : 200) &&
+          (!entering || now - lastStep > 900)) ||
+        (!entering && now - lastStep > 600 && stepped)
+      ) {
         wheelDistance = 0;
         stepped = false;
+        entering = false;
       }
-      if (!stepped && (current < cameraChapter || current >= end)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      lastWheel = now;
-      if (stepped) return;
       const unit =
         event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1;
-      wheelDistance += event.deltaY * unit;
-      if (Math.abs(wheelDistance) < 32) return;
+      const delta = event.deltaY * unit;
+      // Catch the crossing before Lenis builds a destination past clip one.
+      const destination = Math.max(scrollY, l?.targetScroll ?? 0) + delta;
+      const entry =
+        delta > 0 &&
+        videoStarts.find(
+          (n) => current < n && destination >= (n - 0.5) * height,
+        );
+      // Handle page movement in capture phase, before canvas or media controls
+      // can consume the wheel event. Don't let Lenis process the same delta twice.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!entry && !stepped && (current < cameraChapter || current >= end)) {
+        clearTimeout(settle);
+        if (l)
+          l.scrollTo(l.targetScroll + delta, {
+            programmatic: false,
+            lerp: 0.092,
+          });
+        else window.scrollBy(0, delta);
+        return;
+      }
+      lastWheel = now;
+      if (stepped) return;
+      wheelDistance += delta;
+      if (!entry && Math.abs(wheelDistance) < 32) return;
       stepped = true;
+      entering = !!entry;
       lastStep = now;
-      const wheelTarget = current + Math.sign(wheelDistance);
+      const wheelTarget = entry || current + Math.sign(wheelDistance);
       clearTimeout(settle);
       if (l) l.scrollTo(wheelTarget * height, { duration: 0.55 });
       else window.scrollTo(0, wheelTarget * height);
     }
-    window.addEventListener("wheel", cameraWheel, {
+    window.addEventListener("wheel", pageWheel, {
       capture: true,
       passive: false,
     });
@@ -449,7 +498,11 @@ function App() {
     };
     document.addEventListener("fullscreenchange", fs);
     return () => {
-      window.removeEventListener("wheel", cameraWheel, true);
+      window.removeEventListener("touchstart", startSwipe);
+      window.removeEventListener("keydown", clearSwipe);
+      window.removeEventListener("scrollend", clearSwipe);
+      window.removeEventListener("scroll", limitSwipe);
+      window.removeEventListener("wheel", pageWheel, true);
       window.removeEventListener("resize", resize);
       window.removeEventListener("scroll", snap);
       clearTimeout(settle);

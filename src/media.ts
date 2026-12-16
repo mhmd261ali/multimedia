@@ -1,4 +1,4 @@
-import { cameraClips, gallery } from "./data";
+import { cameraClips, gallery, projects } from "./data";
 
 // Share each decoded poster across scroll transitions and WebGL remounts.
 const images = new Map<string, Promise<HTMLImageElement>>();
@@ -48,6 +48,8 @@ export const cameraImages = Promise.all([
 // Keep speculative requests bounded on mobile connections.
 async function warmGallery() {
   await opening;
+  // Work can be opened directly, before the service images finish loading.
+  void loadImage(projects[0].posterUrl);
   for (const item of gallery.slice(1)) await loadImage(item.posterUrl);
 }
 void warmGallery();

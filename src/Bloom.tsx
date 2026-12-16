@@ -53,10 +53,20 @@ export function Bloom() {
       Math.floor(size.width * dpr),
       Math.floor(size.height * dpr),
     );
+    // Keep reel textures on their own layer so only the scene gets bloom.
+    const mask = camera.layers.mask;
+    camera.layers.set(0);
     gl.setRenderTarget(pass.target);
     gl.render(scene, camera);
     gl.setRenderTarget(null);
     pass.quad.render(gl);
+    camera.layers.set(1);
+    const autoClear = gl.autoClear;
+    gl.autoClear = false;
+    gl.clearDepth();
+    gl.render(scene, camera);
+    gl.autoClear = autoClear;
+    camera.layers.mask = mask;
   }, 1);
   return null;
 }

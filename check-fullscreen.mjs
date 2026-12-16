@@ -25,7 +25,7 @@ try {
   await p.waitForSelector('button[aria-label="Robotics"][aria-current="true"]');
   await p.waitForTimeout(1300);
   await p.evaluate(() =>
-    window.scrollTo(0, document.documentElement.scrollHeight - 3 * innerHeight),
+    window.scrollTo(0, document.documentElement.scrollHeight - 5 * innerHeight),
   );
   await p.waitForTimeout(900);
 
@@ -48,6 +48,25 @@ try {
     );
     console.log("Playing clip", index + 1);
   }
+  // A fast approach plus residual wheel events must stop at the first clip.
+  await p.evaluate(() => {
+    for (let i = 0; i < 10; i++) {
+      setTimeout(
+        () =>
+          document.body.dispatchEvent(
+            new WheelEvent("wheel", {
+              deltaY: i ? 90 : 1300,
+              cancelable: true,
+              bubbles: true,
+            }),
+          ),
+        i * 90,
+      );
+    }
+  });
+  await p.waitForTimeout(1600);
+  await verify(0);
+  await p.mouse.wheel(0, 120);
   await verify(1);
   await p.waitForFunction(() => {
     const third = document.querySelectorAll(".cameraStrip video")[2];

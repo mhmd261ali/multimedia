@@ -43,6 +43,7 @@ function Screen({
   const [video] = useState(() => document.createElement("video"));
   const [movie, setMovie] = useState<T.VideoTexture>();
   const [poster, setPoster] = useState<T.Texture>();
+  const gl = useThree((state) => state.gl);
   const nearby = Math.abs(active - index) <= 1;
   useEffect(() => {
     let disposed = false;
@@ -56,13 +57,14 @@ function Screen({
       t.repeat.set(Math.min(1, 1 / ratio), Math.min(1, ratio));
       const focusX = "focusX" in project ? project.focusX : 0.5;
       t.offset.set((1 - t.repeat.x) * focusX, (1 - t.repeat.y) / 2);
+      if (project.videoUrl) gl.initTexture(t);
       setPoster(t);
     });
     return () => {
       disposed = true;
       t.dispose();
     };
-  }, [project, frameRatio]);
+  }, [project, frameRatio, gl]);
   useReel(video, nearby ? project.videoUrl : "", active === index);
   useEffect(() => {
     if (!nearby || !project.videoUrl) return;
@@ -70,15 +72,28 @@ function Screen({
     video.loop = true;
     video.muted = true;
     let tex: T.VideoTexture | undefined;
-    video.onloadeddata = () => {
-      if (!tex) {
+    // A preloaded video can fire loadeddata before the mobile decoder has
+    // presented anything. Keep the thumbnail until playback produces a frame.
+    let frame: number | undefined;
+    function reveal() {
+      if (!tex && !video.paused && video.readyState >= 2) {
         tex = new T.VideoTexture(video);
         tex.colorSpace = T.SRGBColorSpace;
+        tex.needsUpdate = true;
         setMovie(tex);
+      }
+    }
+    video.onplaying = () => {
+      if (tex) return;
+      if (typeof video.requestVideoFrameCallback === "function") {
+        frame = video.requestVideoFrameCallback(reveal);
+      } else {
+        reveal();
       }
     };
     return () => {
-      video.onloadeddata = null;
+      video.onplaying = null;
+      if (frame !== undefined) video.cancelVideoFrameCallback(frame);
       tex?.dispose();
       setMovie(undefined);
     };
@@ -119,9 +134,9 @@ function Screen({
     g.rotation.y = heading - 0.11 * side;
     const h = mobile ? Math.min(2.48, aspect * 7) : 4.05;
     g.scale.set(h * frameRatio, h, 1);
-    g.visible = d < 1.48 && s > 0.34 && s < count + 0.85;
+    g.visible = !!(poster || movie) && d < 1.48 && s > 0.34 && s < count + 0.85;
     mat.current.color.setScalar(
-      (movie || poster ? 1 : 0.055) * Math.max(0.14, 1 - d * 0.87),
+      project.videoUrl ? 1 : Math.max(0.14, 1 - d * 0.87),
     );
   });
   const map = movie || poster;
@@ -135,25 +150,31 @@ function Screen({
       }}
       onPointerOut={() => (document.body.style.cursor = "")}
     >
-      <mesh>
+      <mesh layers-mask={project.videoUrl ? 2 : 1}>
         <planeGeometry />
         <meshBasicMaterial
           ref={mat}
-          key={map ? "mapped" : "blank"}
+          key={movie ? "video" : poster ? "poster" : "blank"}
           map={map}
           toneMapped={false}
         />
       </mesh>
-      <mesh position-z={0.006}>
-        <planeGeometry />
-        <meshBasicMaterial
-          color="#e3eeff"
-          transparent
-          opacity={0.004}
-          depthWrite={false}
-        />
-      </mesh>
-      <mesh position-z={-0.009} scale={[1.004, 1.007, 1]}>
+      {!project.videoUrl && (
+        <mesh position-z={0.006}>
+          <planeGeometry />
+          <meshBasicMaterial
+            color="#e3eeff"
+            transparent
+            opacity={0.004}
+            depthWrite={false}
+          />
+        </mesh>
+      )}
+      <mesh
+        layers-mask={project.videoUrl ? 2 : 1}
+        position-z={-0.009}
+        scale={[1.004, 1.007, 1]}
+      >
         <planeGeometry />
         <meshBasicMaterial color="#94afc4" />
       </mesh>
@@ -245,6 +266,7 @@ function Stage(props: Props) {
             [2, 0.43, -0.74].map((y) => (
               <sprite
                 key={y}
+                visible={y !== 2 || props.active !== end}
                 position={[0.24 * y, y, 0.37 * y + 0.2]}
                 scale={[2.3, 0.42, 1]}
               >
@@ -280,6 +302,10 @@ function Stage(props: Props) {
 export default function Scene(props: Props) {
   return (
     <Canvas
+      onCreated={({ camera, raycaster }) => {
+        camera.layers.enable(1);
+        raycaster.layers.enable(1);
+      }}
       dpr={[1, innerWidth < 950 ? 1.15 : 1.65]}
       camera={{ fov: 41, position: [0, 0, 10] }}
       gl={{ alpha: true, antialias: true }}
